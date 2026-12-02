@@ -1,11 +1,10 @@
-use log::info;
-use std::time;
+use crate::types::transaction::SignedTransaction;
+use log::{debug, info};
 use std::thread;
+use std::time;
 
 #[derive(Clone)]
-pub struct TransactionGenerator {
-
-}
+pub struct TransactionGenerator {}
 
 impl TransactionGenerator {
     pub fn new() -> Self {
@@ -19,12 +18,13 @@ impl TransactionGenerator {
                 self.generate_transactions(theta);
             })
             .unwrap();
-        info!("Transaction generator started");
+        info!("Transaction generator started with theta = {}", theta);
     }
 
     fn generate_transactions(&self, theta: u64) {
         loop {
-            unimplemented!();
+            let tx: SignedTransaction = SignedTransaction::default();
+            debug!("Generated transaction: {:?}", tx);
 
             if theta != 0 {
                 let interval = time::Duration::from_millis(10 * theta);

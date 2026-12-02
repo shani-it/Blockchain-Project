@@ -1,8 +1,11 @@
-use serde::Serialize;
 use crate::blockchain::Blockchain;
+use crate::generator::generator::TransactionGenerator;
 use crate::miner::Handle as MinerHandle;
-use crate::network::server::Handle as NetworkServerHandle;
 use crate::network::message::Message;
+use crate::network::server::Handle as NetworkServerHandle;
+use crate::types::hash::H256;
+use ring::digest;
+use serde::Serialize;
 
 use log::info;
 use std::collections::HashMap;
@@ -45,6 +48,14 @@ macro_rules! respond_json {
             .with_header(content_type);
         $req.respond(resp).unwrap();
     }};
+}
+
+fn tx_hash_string<T: Serialize>(tx: &T) -> String {
+    let bytes = bincode::serialize(tx).unwrap_or_default();
+    let d = digest::digest(&digest::SHA256, &bytes);
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(d.as_ref());
+    H256::from(arr).to_string()
 }
 
 impl Server {
@@ -102,8 +113,29 @@ impl Server {
                             respond_result!(req, true, "ok");
                         }
                         "/tx-generator/start" => {
-                            // unimplemented!()
-                            respond_result!(req, false, "unimplemented!");
+                            let params = url.query_pairs();
+                            let params: HashMap<_, _> = params.into_owned().collect();
+                            let theta = match params.get("theta") {
+                                Some(v) => v,
+                                None => {
+                                    respond_result!(req, false, "missing theta");
+                                    return;
+                                }
+                            };
+                            let theta = match theta.parse::<u64>() {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    respond_result!(
+                                        req,
+                                        false,
+                                        format!("error parsing theta: {}", e)
+                                    );
+                                    return;
+                                }
+                            };
+                            let tx_gen = TransactionGenerator::new();
+                            tx_gen.start(theta);
+                            respond_result!(req, true, "ok");
                         }
                         "/network/ping" => {
                             network.broadcast(Message::Ping(String::from("Test ping")));
@@ -112,16 +144,36 @@ impl Server {
                         "/blockchain/longest-chain" => {
                             let blockchain = blockchain.lock().unwrap();
                             let v = blockchain.all_blocks_in_longest_chain();
-                            let v_string: Vec<String> = v.into_iter().map(|h|h.to_string()).collect();
+                            let v_string: Vec<String> = v.into_iter().map(|h| h.to_string()).collect();
                             respond_json!(req, v_string);
                         }
                         "/blockchain/longest-chain-tx" => {
-                            // unimplemented!()
-                            respond_result!(req, false, "unimplemented!");
+                            let blockchain = blockchain.lock().unwrap();
+                            let chain_hashes = blockchain.all_blocks_in_longest_chain();
+                            let mut result: Vec<Vec<String>> = Vec::new();
+                            for h in chain_hashes {
+                                if let Some(block) = blockchain.get_block(&h) {
+                                    let tx_hashes: Vec<String> = block
+                                        .content
+                                        .data
+                                        .iter()
+                                        .map(|tx| tx_hash_string(tx))
+                                        .collect();
+                                    result.push(tx_hashes);
+                                }
+                            }
+                            respond_json!(req, result);
                         }
                         "/blockchain/longest-chain-tx-count" => {
-                            // unimplemented!()
-                            respond_result!(req, false, "unimplemented!");
+                            let blockchain = blockchain.lock().unwrap();
+                            let chain_hashes = blockchain.all_blocks_in_longest_chain();
+                            let mut total_tx_count: usize = 0;
+                            for h in chain_hashes {
+                                if let Some(block) = blockchain.get_block(&h) {
+                                    total_tx_count += block.content.data.len();
+                                }
+                            }
+                            respond_json!(req, total_tx_count);
                         }
                         _ => {
                             let content_type =

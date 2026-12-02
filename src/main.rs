@@ -4,16 +4,17 @@ extern crate hex_literal;
 
 pub mod api;
 pub mod blockchain;
-pub mod types;
+pub mod generator;
 pub mod miner;
 pub mod network;
-pub mod generator;
+pub mod types;
 
+use api::Server as ApiServer;
 use blockchain::Blockchain;
 use clap::clap_app;
-use smol::channel;
+use generator::generator::TransactionGenerator;
 use log::{error, info};
-use api::Server as ApiServer;
+use smol::channel;
 use std::net;
 use std::process;
 use std::sync::{Arc, Mutex};
@@ -38,6 +39,10 @@ fn main() {
     stderrlog::new().verbosity(verbosity).init().unwrap();
     let blockchain = Blockchain::new();
     let blockchain = Arc::new(Mutex::new(blockchain));
+
+    // initialize transaction generator handle/instance
+    let _tx_generator = TransactionGenerator::new();
+
     // parse p2p server address
     let p2p_addr = matches
         .value_of("peer_addr")
@@ -78,12 +83,13 @@ fn main() {
         p2p_workers,
         msg_rx,
         &server,
+        &blockchain,
     );
     worker_ctx.start();
 
     // start the miner
     let (miner_ctx, miner, finished_block_chan) = miner::new();
-    let miner_worker_ctx = miner::worker::Worker::new(&server, finished_block_chan);
+    let miner_worker_ctx = miner::worker::Worker::new(&server, finished_block_chan, &blockchain);
     miner_ctx.start();
     miner_worker_ctx.start();
 
@@ -119,7 +125,6 @@ fn main() {
             }
         });
     }
-
 
     // start the API server
     ApiServer::start(

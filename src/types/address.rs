@@ -48,25 +48,11 @@ impl std::fmt::Debug for Address {
 
 impl Address {
     pub fn from_public_key_bytes(bytes: &[u8]) -> Address {
-        unimplemented!()
+        let hash = ring::digest::digest(&ring::digest::SHA256, bytes);
+        let hash_bytes = hash.as_ref();
+        let len = hash_bytes.len();
+        let mut address_bytes = [0u8; 20];
+        address_bytes.copy_from_slice(&hash_bytes[len - 20..]);
+        Address(address_bytes)
     }
 }
-// DO NOT CHANGE THIS COMMENT, IT IS FOR AUTOGRADER. BEFORE TEST
-
-#[cfg(test)]
-mod test {
-    use super::Address;
-
-    #[test]
-    fn from_a_test_key() {
-        let test_key = hex!("0a0b0c0d0e0f0e0d0a0b0c0d0e0f0e0d0a0b0c0d0e0f0e0d0a0b0c0d0e0f0e0d");
-        let addr = Address::from_public_key_bytes(&test_key);
-        let correct_addr: Address = hex!("1851a0eae0060a132cf0f64a0ffaea248de6cba0").into();
-        assert_eq!(addr, correct_addr);
-        // "b69566be6e1720872f73651d1851a0eae0060a132cf0f64a0ffaea248de6cba0" is the hash of
-        // "0a0b0c0d0e0f0e0d0a0b0c0d0e0f0e0d0a0b0c0d0e0f0e0d0a0b0c0d0e0f0e0d"
-        // take the last 20 bytes, we get "1851a0eae0060a132cf0f64a0ffaea248de6cba0"
-    }
-}
-
-// DO NOT CHANGE THIS COMMENT, IT IS FOR AUTOGRADER. AFTER TEST

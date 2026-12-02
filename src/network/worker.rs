@@ -1,34 +1,41 @@
 use super::message::Message;
 use super::peer;
 use super::server::Handle as ServerHandle;
-use crate::types::hash::H256;
+use crate::blockchain::Blockchain;
+use crate::types::block::Block;
+use crate::types::hash::{Hashable, H256};
+use crate::types::transaction::SignedTransaction;
 
-use log::{debug, warn, error};
+use log::{debug, error, warn};
 
+use std::sync::{Arc, Mutex};
 use std::thread;
 
-#[cfg(any(test,test_utilities))]
+#[cfg(any(test, test_utilities))]
 use super::peer::TestReceiver as PeerTestReceiver;
-#[cfg(any(test,test_utilities))]
+#[cfg(any(test, test_utilities))]
 use super::server::TestReceiver as ServerTestReceiver;
+
 #[derive(Clone)]
 pub struct Worker {
     msg_chan: smol::channel::Receiver<(Vec<u8>, peer::Handle)>,
     num_worker: usize,
     server: ServerHandle,
+    blockchain: Arc<Mutex<Blockchain>>,
 }
-
 
 impl Worker {
     pub fn new(
         num_worker: usize,
         msg_src: smol::channel::Receiver<(Vec<u8>, peer::Handle)>,
         server: &ServerHandle,
+        blockchain: &Arc<Mutex<Blockchain>>,
     ) -> Self {
         Self {
             msg_chan: msg_src,
             num_worker,
             server: server.clone(),
+            blockchain: Arc::clone(blockchain),
         }
     }
 
@@ -61,21 +68,95 @@ impl Worker {
                 Message::Pong(nonce) => {
                     debug!("Pong: {}", nonce);
                 }
-                _ => unimplemented!(),
+                Message::NewBlockHashes(hashes) => {
+                    debug!("NewBlockHashes: {:?}", hashes);
+                    let mut missing_hashes: Vec<H256> = Vec::new();
+                    {
+                        let chain = self.blockchain.lock().unwrap();
+                        for h in hashes {
+                            if !chain.contains_block(&h) {
+                                missing_hashes.push(h);
+                            }
+                        }
+                    }
+                    if !missing_hashes.is_empty() {
+                        peer.write(Message::GetBlocks(missing_hashes));
+                    }
+                }
+                Message::GetBlocks(hashes) => {
+                    debug!("GetBlocks: {:?}", hashes);
+                    let mut found_blocks: Vec<Block> = Vec::new();
+                    {
+                        let chain = self.blockchain.lock().unwrap();
+                        for h in hashes {
+                            if let Some(block) = chain.get_block(&h) {
+                                found_blocks.push(block);
+                            }
+                        }
+                    }
+                    if !found_blocks.is_empty() {
+                        peer.write(Message::Blocks(found_blocks));
+                    }
+                }
+                Message::Blocks(blocks) => {
+                    debug!("Blocks count: {}", blocks.len());
+                    let mut accepted_hashes: Vec<H256> = Vec::new();
+                    {
+                        let mut chain = self.blockchain.lock().unwrap();
+                        for block in blocks {
+                            let h = block.hash();
+                            if !chain.contains_block(&h) {
+                                chain.insert(&block);
+                                if chain.contains_block(&h) {
+                                    accepted_hashes.push(h);
+                                }
+                            }
+                        }
+                    }
+                    if !accepted_hashes.is_empty() {
+                        self.server.broadcast(Message::NewBlockHashes(accepted_hashes));
+                    }
+                }
+                Message::NewTransactionHashes(hashes) => {
+                    debug!("NewTransactionHashes count: {}", hashes.len());
+                    if !hashes.is_empty() {
+                        peer.write(Message::GetTransactions(hashes));
+                    }
+                }
+                Message::GetTransactions(hashes) => {
+                    debug!("GetTransactions count: {}", hashes.len());
+                    let _ = hashes;
+                }
+                Message::Transactions(txs) => {
+                    debug!("Transactions count: {}", txs.len());
+                    let new_hashes: Vec<H256> = txs
+                        .into_iter()
+                        .map(|tx: SignedTransaction| {
+                            let bytes = bincode::serialize(&tx).unwrap_or_default();
+                            let d = ring::digest::digest(&ring::digest::SHA256, &bytes);
+                            let mut arr = [0u8; 32];
+                            arr.copy_from_slice(d.as_ref());
+                            H256::from(arr)
+                        })
+                        .collect();
+                    if !new_hashes.is_empty() {
+                        self.server.broadcast(Message::NewTransactionHashes(new_hashes));
+                    }
+                }
             }
         }
     }
 }
 
-#[cfg(any(test,test_utilities))]
+#[cfg(any(test, test_utilities))]
 struct TestMsgSender {
-    s: smol::channel::Sender<(Vec<u8>, peer::Handle)>
+    s: smol::channel::Sender<(Vec<u8>, peer::Handle)>,
 }
-#[cfg(any(test,test_utilities))]
+#[cfg(any(test, test_utilities))]
 impl TestMsgSender {
     fn new() -> (TestMsgSender, smol::channel::Receiver<(Vec<u8>, peer::Handle)>) {
-        let (s,r) = smol::channel::unbounded();
-        (TestMsgSender {s}, r)
+        let (s, r) = smol::channel::unbounded();
+        (TestMsgSender { s }, r)
     }
 
     fn send(&self, msg: Message) -> PeerTestReceiver {
@@ -85,23 +166,28 @@ impl TestMsgSender {
         r
     }
 }
-#[cfg(any(test,test_utilities))]
+#[cfg(any(test, test_utilities))]
 /// returns two structs used by tests, and an ordered vector of hashes of all blocks in the blockchain
 fn generate_test_worker_and_start() -> (TestMsgSender, ServerTestReceiver, Vec<H256>) {
     let (server, server_receiver) = ServerHandle::new_for_test();
     let (test_msg_sender, msg_chan) = TestMsgSender::new();
-    let worker = Worker::new(1, msg_chan, &server);
-    worker.start(); 
-    (test_msg_sender, server_receiver, vec![])
+    let blockchain = Arc::new(Mutex::new(Blockchain::new()));
+    let chain_hashes = {
+        let chain = blockchain.lock().unwrap();
+        chain.all_blocks_in_longest_chain()
+    };
+    let worker = Worker::new(1, msg_chan, &server, &blockchain);
+    worker.start();
+    (test_msg_sender, server_receiver, chain_hashes)
 }
 
 // DO NOT CHANGE THIS COMMENT, IT IS FOR AUTOGRADER. BEFORE TEST
 
 #[cfg(test)]
 mod test {
-    use ntest::timeout;
     use crate::types::block::generate_random_block;
     use crate::types::hash::Hashable;
+    use ntest::timeout;
 
     use super::super::message::Message;
     use super::generate_test_worker_and_start;
@@ -111,7 +197,8 @@ mod test {
     fn reply_new_block_hashes() {
         let (test_msg_sender, _server_receiver, v) = generate_test_worker_and_start();
         let random_block = generate_random_block(v.last().unwrap());
-        let mut peer_receiver = test_msg_sender.send(Message::NewBlockHashes(vec![random_block.hash()]));
+        let mut peer_receiver =
+            test_msg_sender.send(Message::NewBlockHashes(vec![random_block.hash()]));
         let reply = peer_receiver.recv();
         if let Message::GetBlocks(v) = reply {
             assert_eq!(v, vec![random_block.hash()]);

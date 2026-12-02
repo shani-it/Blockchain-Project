@@ -1,28 +1,50 @@
-use serde::{Serialize,Deserialize};
-use ring::signature::{Ed25519KeyPair, Signature};
+use crate::types::address::Address;
 use rand::Rng;
+use ring::signature::{Ed25519KeyPair, Signature, UnparsedPublicKey, ED25519};
+use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct Transaction {
+    pub sender: Address,
+    pub receiver: Address,
+    pub value: u64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct SignedTransaction {
+    pub transaction: Transaction,
+    pub signature: Vec<u8>,
+    pub public_key: Vec<u8>,
 }
 
 /// Create digital signature of a transaction
 pub fn sign(t: &Transaction, key: &Ed25519KeyPair) -> Signature {
-    unimplemented!()
+    let serialized = bincode::serialize(t).expect("failed to serialize transaction");
+    key.sign(&serialized)
 }
 
 /// Verify digital signature of a transaction, using public key instead of secret key
 pub fn verify(t: &Transaction, public_key: &[u8], signature: &[u8]) -> bool {
-    unimplemented!()
+    let serialized = match bincode::serialize(t) {
+        Ok(bytes) => bytes,
+        Err(_) => return false,
+    };
+    let peer_public_key = UnparsedPublicKey::new(&ED25519, public_key);
+    peer_public_key.verify(&serialized, signature).is_ok()
 }
 
 #[cfg(any(test, test_utilities))]
 pub fn generate_random_transaction() -> Transaction {
-    unimplemented!()
+    let mut rng = rand::thread_rng();
+    let sender_bytes: [u8; 20] = rng.gen();
+    let receiver_bytes: [u8; 20] = rng.gen();
+    let value: u64 = rng.gen();
+
+    Transaction {
+        sender: Address::from(sender_bytes),
+        receiver: Address::from(receiver_bytes),
+        value,
+    }
 }
 
 // DO NOT CHANGE THIS COMMENT, IT IS FOR AUTOGRADER. BEFORE TEST
@@ -32,7 +54,6 @@ mod tests {
     use super::*;
     use crate::types::key_pair;
     use ring::signature::KeyPair;
-
 
     #[test]
     fn sign_verify() {

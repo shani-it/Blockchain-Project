@@ -1,17 +1,17 @@
 pub mod worker;
 
-use log::info;
-
 use crossbeam::channel::{unbounded, Receiver, Sender, TryRecvError};
+use log::info;
+use rand::Rng;
+use std::thread;
 use std::time;
 
-use std::thread;
-
-use crate::types::block::Block;
+use crate::types::block::{Block, Content, Header};
+use crate::types::hash::{Hashable, H256};
 
 enum ControlSignal {
     Start(u64), // the number controls the lambda of interval between block generation
-    Update, // update the block in mining, it may due to new blockchain tip or new transaction
+    Update,     // update the block in mining, it may due to new blockchain tip or new transaction
     Exit,
 }
 
@@ -26,6 +26,7 @@ pub struct Context {
     control_chan: Receiver<ControlSignal>,
     operating_state: OperatingState,
     finished_block_chan: Sender<Block>,
+    parent: H256,
 }
 
 #[derive(Clone)]
@@ -42,6 +43,7 @@ pub fn new() -> (Context, Handle, Receiver<Block>) {
         control_chan: signal_chan_receiver,
         operating_state: OperatingState::Paused,
         finished_block_chan: finished_block_sender,
+        parent: H256::default(),
     };
 
     let handle = Handle {
@@ -51,7 +53,7 @@ pub fn new() -> (Context, Handle, Receiver<Block>) {
     (ctx, handle, finished_block_receiver)
 }
 
-#[cfg(any(test,test_utilities))]
+#[cfg(any(test, test_utilities))]
 fn test_new() -> (Context, Handle, Receiver<Block>) {
     new()
 }
@@ -83,57 +85,72 @@ impl Context {
         info!("Miner initialized into paused mode");
     }
 
+    fn handle_signal(&mut self, signal: ControlSignal) {
+        match signal {
+            ControlSignal::Exit => {
+                info!("Miner shutting down");
+                self.operating_state = OperatingState::ShutDown;
+            }
+            ControlSignal::Start(i) => {
+                info!("Miner starting in continuous mode with lambda {}", i);
+                self.operating_state = OperatingState::Run(i);
+            }
+            ControlSignal::Update => {
+                // refresh mining state when a new block or transaction arrives
+            }
+        }
+    }
+
     fn miner_loop(&mut self) {
+        let mut rng = rand::thread_rng();
+
         // main mining loop
         loop {
-            // check and react to control signals
             match self.operating_state {
                 OperatingState::Paused => {
                     let signal = self.control_chan.recv().unwrap();
-                    match signal {
-                        ControlSignal::Exit => {
-                            info!("Miner shutting down");
-                            self.operating_state = OperatingState::ShutDown;
-                        }
-                        ControlSignal::Start(i) => {
-                            info!("Miner starting in continuous mode with lambda {}", i);
-                            self.operating_state = OperatingState::Run(i);
-                        }
-                        ControlSignal::Update => {
-                            // in paused state, don't need to update
-                        }
-                    };
+                    self.handle_signal(signal);
                     continue;
                 }
                 OperatingState::ShutDown => {
                     return;
                 }
                 _ => match self.control_chan.try_recv() {
-                    Ok(signal) => {
-                        match signal {
-                            ControlSignal::Exit => {
-                                info!("Miner shutting down");
-                                self.operating_state = OperatingState::ShutDown;
-                            }
-                            ControlSignal::Start(i) => {
-                                info!("Miner starting in continuous mode with lambda {}", i);
-                                self.operating_state = OperatingState::Run(i);
-                            }
-                            ControlSignal::Update => {
-                                unimplemented!()
-                            }
-                        };
-                    }
+                    Ok(signal) => self.handle_signal(signal),
                     Err(TryRecvError::Empty) => {}
                     Err(TryRecvError::Disconnected) => panic!("Miner control channel detached"),
                 },
             }
+
             if let OperatingState::ShutDown = self.operating_state {
                 return;
             }
 
-            // TODO for student: actual mining, create a block
-            // TODO for student: if block mining finished, you can have something like: self.finished_block_chan.send(block.clone()).expect("Send finished block error");
+            let nonce: u32 = rng.gen();
+            let timestamp: u128 = time::SystemTime::now()
+                .duration_since(time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+
+            let header = Header {
+                parent: self.parent,
+                nonce,
+                difficulty: H256::from([0xff; 32]),
+                timestamp,
+                merkle_root: H256::default(),
+            };
+
+            let block = Block {
+                header,
+                content: Content { data: Vec::new() },
+            };
+
+            let block_hash = block.hash();
+            self.parent = block_hash;
+
+            self.finished_block_chan
+                .send(block)
+                .expect("Send finished block error");
 
             if let OperatingState::Run(i) = self.operating_state {
                 if i != 0 {
@@ -149,8 +166,8 @@ impl Context {
 
 #[cfg(test)]
 mod test {
-    use ntest::timeout;
     use crate::types::hash::Hashable;
+    use ntest::timeout;
 
     #[test]
     #[timeout(60000)]
